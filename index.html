@@ -159,9 +159,10 @@ body.vend .only-mgr{display:none !important}
     <div><strong id="lCliente"></strong></div>
     <button class="btn" id="lAgregar" type="button" style="flex:0 0 auto">Agregar articulo</button>
     <button class="btn bad" id="lLimpiar" type="button" style="flex:0 0 auto">Limpiar lista</button>
-    <button class="btn sec" id="lDesdeQR" type="button" style="flex:0 0 auto">Cargar lista desde QR</button>
+    <button class="btn sec" id="lDesdeQR" type="button" style="flex:0 0 auto">Cargar lista o solicitud (QR)</button>
     <button class="btn" id="lExportar" type="button" style="flex:0 0 auto">Exportar imagen</button>
   </div>
+  <div id="lSolInfo" class="msg" style="display:none;margin-bottom:10px"></div>
   <div class="scroll"><table class="tbl" id="lTabla"></table></div>
   <div id="lTotales" class="card" style="margin-top:12px"></div>
   <div id="lAutCard" class="card only-mgr" style="margin-top:12px">
@@ -193,6 +194,7 @@ body.vend .only-mgr{display:none !important}
   <div class="grid two">
     <div class="card">
       <h2>Datos de la autorizacion</h2>
+      <div class="row" style="margin-bottom:10px"><button class="btn sec" id="aLeerQR" type="button" style="flex:0 0 auto">Leer autorizacion (QR)</button></div>
       <div class="row">
         <div><label for="aCant">Unidades - Cantidad</label><input type="text" id="aCant" inputmode="decimal"></div>
         <div><label for="aPrecio">Precio especial minimo</label><input type="text" id="aPrecio" inputmode="decimal"></div>
@@ -299,7 +301,7 @@ body.vend .only-mgr{display:none !important}
 
 <!-- ============ DATOS ============ -->
 <section id="s-datos">
-  <p class="muted" id="dVersion" style="margin:0 0 8px">Versión de la app: 1.9.1</p>
+  <p class="muted" id="dVersion" style="margin:0 0 8px">Versión de la app: 1.9.2</p>
   <div class="grid two">
     <div class="card">
       <h2>Estado de los datos</h2>
@@ -768,6 +770,7 @@ function renderAut() {
   pintarAut();
 }
 function pintarAut() {
+  revisarConsecCargada();
   const d = datosAut();
   $("#aFalta").innerHTML = AUT.autoriza ? "" : `<div class="msg bad">${CFG.gerentes.length ? "Falta elegir el gerente que autoriza." : "No hay gerentes en la lista. Agrega uno en el campo Gerente que autoriza."} Sin este dato no se puede compartir ni copiar.</div>`;
   $("#aPrev").innerHTML = `<div class="h">AUTORIZACION DE PRECIO ESPECIAL</div><table>${d.filas.map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join("")}</table>`;
@@ -1441,13 +1444,17 @@ async function iniciarCam() {
         const k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight)); cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k);
         cx.drawImage(v, 0, 0, cv.width, cv.height);
         const d = cx.getImageData(0, 0, cv.width, cv.height), q = jsQR(d.data, cv.width, cv.height, { inversionAttempts: (cam.vistos++ % 3 === 2) ? "attemptBoth" : "dontInvert" });
-        if (q && q.data) {
-          if (/MASACA (LISTA|AUT)/.test(q.data)) {
-            detenerCam(); const r = aplicarTexto(q.data);
-            if (r === "seguir") setTimeout(() => { if (LEER && !CAM) iniciarCam(); }, 1500);
-            return;
-          }
-          $("#lrCamEst").textContent = "Ese QR no es de MASACA. Sigue buscando.";
+        if (q && (q.data || (q.binaryData && q.binaryData.length))) {
+          textoDeQR(q).then(t => {
+            if (!cam.vivo) return;
+            if (esCodigoMasaca(t)) {
+              detenerCam(); const r = aplicarTexto(t);
+              if (r === "seguir") setTimeout(() => { if (LEER && !CAM) iniciarCam(); }, 1500);
+              return;
+            }
+            $("#lrCamEst").textContent = "Ese QR no es de MASACA. Sigue buscando."; setTimeout(tick, 140);
+          });
+          return;
         }
       }
     } catch (e) {}
@@ -1461,11 +1468,11 @@ function bitmapDeArchivo(file) {
 }
 async function qrDeArchivo(file) {   // texto del QR de una imagen, o null
   let bmp; try { bmp = await bitmapDeArchivo(file); } catch (e) { return null; }
-  const w0 = bmp.width, h0 = bmp.height, tope = Math.min(1, 2600 / Math.max(w0, h0));
-  for (const s of [1, 0.7, 0.5, 0.35]) {
+  const w0 = bmp.width, h0 = bmp.height, tope = Math.min(1, 4096 / Math.max(w0, h0));
+  for (const s of [1, 0.75, 0.5, 0.6, 0.35, 0.25]) {
     const w = Math.max(60, Math.round(w0 * tope * s)), h = Math.max(60, Math.round(h0 * tope * s)), cv = document.createElement("canvas"); cv.width = w; cv.height = h;
     const cx = cv.getContext("2d", { willReadFrequently: true }); cx.imageSmoothingQuality = "high"; cx.drawImage(bmp, 0, 0, w, h);
-    const d = cx.getImageData(0, 0, w, h), q = jsQR(d.data, w, h, { inversionAttempts: "attemptBoth" }); if (q && q.data) return q.data;
+    const d = cx.getImageData(0, 0, w, h), q = jsQR(d.data, w, h, { inversionAttempts: "attemptBoth" }); if (q) { const t = await textoDeQR(q); if (t) return t; }
   }
   return null;
 }
@@ -1481,7 +1488,7 @@ $("#lrCam").onclick = iniciarCam;
 $("#lrClip").onclick = async () => {
   detenerCam(); let t = "";
   try { t = await navigator.clipboard.readText(); } catch (e) { return leerMsg("err", "El navegador no dejó leer el portapapeles. Mantén presionado el cuadro de texto, elige Pegar y toca Cargar texto."); }
-  if (!t || !/MASACA (LISTA|AUT)/.test(t)) return leerMsg("err", "El portapapeles no tiene un código MASACA. Copia el contenido del QR y vuelve a tocar este botón.");
+  if (!t || !esCodigoMasaca(t)) return leerMsg("err", "El portapapeles no tiene un código MASACA. Copia el contenido del QR y vuelve a tocar este botón.");
   $("#lrTexto").value = t; aplicarTexto(t);
 };
 $("#lrImg").onclick = () => $("#lrFile").click();
@@ -1491,6 +1498,7 @@ $("#lrCerrar").onclick = cerrarLeer;
 
 /* ---- Lista: cargar desde el QR ---- */
 function procesarLista(txt) {
+  if (/#MASACA-SOL/.test(txt)) return procesarSolicitud(txt);
   const r = parsearMasaca(txt); if (r.err) return r.err;
   if (r.tipo !== "LISTA") return "Este código es de una autorización. Úsalo en la pestaña Proyecto, con Leer autorización.";
   const k = r.k, cli = DATA.clientes.find(c => c[2] === k.CLI);
@@ -1516,7 +1524,133 @@ function procesarLista(txt) {
   toast("Lista cargada: " + LINES.length + " líneas, " + cli[3].slice(0, 30));
   return "";
 }
-$("#lDesdeQR").onclick = () => leerCodigo("Cargar lista desde QR", AYUDA_QR, procesarLista);
+$("#lDesdeQR").onclick = () => leerCodigo("Cargar lista o solicitud desde QR", AYUDA_QR, procesarLista);
+
+/* ====== v1.9.2: QR de solicitud del vendedor (binario) y autorizacion de un solo SKU ====== */
+const esCodigoMasaca = t => /MASACA (LISTA|AUT)|#MASACA-SOL/.test(String(t || ""));
+// Texto de un QR leido por jsQR. El QR de la solicitud es binario: [1][texto UTF-8] o [2][texto comprimido deflate-raw].
+async function textoDeQR(q) {
+  const b = q && q.binaryData && q.binaryData.length > 2 ? Uint8Array.from(q.binaryData) : null;
+  if (b && (b[0] === 1 || b[0] === 2)) {
+    try {
+      let txt;
+      if (b[0] === 1) txt = new TextDecoder("utf-8", { fatal: true }).decode(b.slice(1));
+      else {
+        if (typeof DecompressionStream !== "function") return "#MASACA-SOL|SIN-DESCOMPRESION";
+        txt = new TextDecoder("utf-8", { fatal: true }).decode(new Uint8Array(await new Response(new Blob([b.slice(1)]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer()));
+      }
+      if (/#MASACA-SOL\|/.test(txt.slice(0, 120))) return txt;
+    } catch (e) { if (b[0] === 2) return "#MASACA-SOL|ILEGIBLE"; }
+  }
+  return (q && q.data) || "";
+}
+function limpiarTextoQR(raw) {
+  return String(raw || "").replace(/<SOH>/gi, "").replace(/<CR>/gi, "").replace(/<LF>/gi, "\n").replace(/\r/g, "\n").replace(/ /g, " ").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "");
+}
+function parsearSolicitud(raw) {
+  let t = limpiarTextoQR(raw);
+  if (/#MASACA-SOL\|(SIN-DESCOMPRESION|ILEGIBLE)/.test(t)) return { err: /ILEGIBLE/.test(t) ? "El QR de la solicitud no se pudo descomprimir. Escanéalo de nuevo o pega el texto." : "Este navegador no puede descomprimir el QR de la solicitud. Actualiza el navegador o pega el texto." };
+  const i = t.indexOf("#MASACA-SOL"); if (i < 0) return { err: "El texto no es una solicitud de MASACA." };
+  t = t.slice(i); if ((t.match(/#MASACA-SOL/g) || []).length > 1) return { err: "El texto trae más de una solicitud. Copia solo una." };
+  const L = t.split("\n").map(s => s.trim()).filter(Boolean);
+  if (L[0] !== "#MASACA-SOL|1") return { err: "La solicitud es de una versión que esta app no conoce (" + L[0].slice(0, 20) + ")." };
+  if (L[L.length - 1] !== "#FIN-SOL") return { err: "La solicitud está incompleta: falta la línea final #FIN-SOL." };
+  const o = { cli: null, fec: null, nota: "", lin: [], tot: null };
+  for (let n = 1; n < L.length - 1; n++) {
+    const p = L[n].split("|"), k = p[0];
+    if (k === "CLI") { if (o.cli || p.length < 4) return { err: "Línea CLI repetida o incompleta." }; o.cli = { cod: p[1].trim(), cat: p[2].trim(), nombre: p.slice(3).join("|").trim() }; }
+    else if (k === "FEC") { if (o.fec || p.length < 4) return { err: "Línea FEC repetida o incompleta." }; o.fec = { fecha: p[1], hora: p[2], lista: p[3] }; }
+    else if (k === "NOTA") o.nota = p.slice(1).join("|").trim();
+    else if (k === "L") {
+      if (p.length !== 6) return { err: "Línea de artículo mal formada: " + L[n].slice(0, 50) };
+      if (!/^\d+$/.test(p[1]) || +p[1] !== o.lin.length + 1) return { err: "Las líneas de la solicitud no van en orden (línea " + p[1] + ")." };
+      if (!NUM_OK.test(p[3]) || !NUM_OK.test(p[4]) || !NUM_OK.test(p[5])) return { err: "Número no válido en la línea " + p[1] + " (" + p[2].slice(0, 30) + ")." };
+      o.lin.push({ sku: p[2].trim(), target: +p[3], cant: +p[4], lista: +p[5] });
+    }
+    else if (k === "TOT") { if (o.tot || p.length !== 3 || !/^\d+$/.test(p[1]) || !NUM_OK.test(p[2])) return { err: "Línea TOT repetida o mal formada." }; o.tot = { n: +p[1], monto: +p[2] }; }
+    else return { err: "Línea no reconocida en la solicitud: " + L[n].slice(0, 50) };
+  }
+  if (!o.cli || !o.cli.cod) return { err: "A la solicitud le falta el cliente." };
+  if (!o.tot) return { err: "A la solicitud le falta el total." };
+  if (o.tot.n !== o.lin.length) return { err: "La solicitud está incompleta: dice " + o.tot.n + " líneas y trae " + o.lin.length + "." };
+  if (!o.lin.length) return { err: "La solicitud no trae artículos." };
+  return o;
+}
+let SOLINFO = null;
+function pintarSolInfo() {
+  const b = $("#lSolInfo"); if (!b) return;
+  if (!SOLINFO) { b.style.display = "none"; b.innerHTML = ""; return; }
+  b.style.display = "block";
+  b.innerHTML = "<strong>Solicitud del vendedor</strong> (" + esc(SOLINFO.fecha) + " " + esc(SOLINFO.hora) + "), lista del " + esc(SOLINFO.lista) + ". Los precios cargados son el TARGET pedido; el descuento sobre el máximo se ve como exceso." +
+    (SOLINFO.nota ? "<br><strong>Nota del vendedor:</strong> " + esc(SOLINFO.nota) : "") + (SOLINFO.avisos.length ? "<br>" + SOLINFO.avisos.map(esc).join("<br>") : "") +
+    '<br><button class="btn sec" id="lSolOcultar" type="button" style="margin-top:6px">Ocultar</button>';
+  $("#lSolOcultar").onclick = () => { SOLINFO = null; pintarSolInfo(); };
+}
+function procesarSolicitud(txt) {
+  const s = parsearSolicitud(txt); if (s.err) return s.err;
+  const cli = DATA.clientes.find(c => c[2] === s.cli.cod);
+  if (!cli) return "El cliente " + s.cli.cod + " no está en los datos de esta tableta.";
+  if (s.lin.length > MAX_LINEAS) return "La solicitud trae más de " + MAX_LINEAS + " líneas.";
+  const falta = [], lineas = [];
+  s.lin.forEach((l, i) => {
+    if (!(l.cant > 0) || !(l.target > 0)) { falta.push("línea " + (i + 1) + " sin cantidad o precio target mayor a cero"); return; }
+    const it = getItem(l.sku); if (!it) { falta.push(l.sku); return; }
+    lineas.push({ it, cant: l.cant, target: l.target, lista: l.lista });
+  });
+  if (falta.length) return "Hay " + falta.length + " problema(s) en la solicitud: " + falta.slice(0, 5).join(", ") + (falta.length > 5 ? "..." : "") + ". Si son SKU, actualiza los precios en la pestaña Datos.";
+  const suma = lineas.reduce((a, l) => a + rd(l.cant * l.target), 0);
+  if (Math.abs(suma - s.tot.monto) > 0.011 * lineas.length) return "El total de la solicitud (" + money(s.tot.monto) + ") no cuadra con las líneas (" + money(suma) + "). El texto está alterado o incompleto.";
+  const avisos = [];
+  if (s.cli.cat && cli[4] && s.cli.cat !== cli[4]) avisos.push("La categoría del cliente en la solicitud (" + s.cli.cat + ") es distinta a la de esta tableta (" + cli[4] + "). Se usa la de esta tableta.");
+  if (LINES.length && !confirm("La lista actual tiene " + LINES.length + " línea(s). Se reemplaza por la solicitud (" + lineas.length + " líneas, " + cli[3] + "). ¿Continuar?")) { toast("No se cargó nada"); return ""; }
+  CFG.cliente = cli[2]; saveCfg();
+  const cat = categoriaActiva();
+  let dif = 0, sinLista = 0;
+  LINES = lineas.map(l => {
+    const pl = precioLista(l.it, cat);
+    if (!(pl > 0)) sinLista++; else if (Math.abs(pl - l.lista) > 0.011) dif++;
+    return { sku: l.it[0], cant: l.cant, modo: "precio", valor: l.target };
+  });
+  if (dif) avisos.push(dif + " línea(s) tienen precio de lista distinto al de la solicitud: las listas de esta tableta no son las del vendedor. Revisa el descuento mostrado.");
+  if (sinLista) avisos.push(sinLista + " línea(s) no tienen precio de lista para esta categoría.");
+  SOLINFO = { fecha: s.fec ? s.fec.fecha : "", hora: s.fec ? s.fec.hora : "", lista: s.fec ? s.fec.lista : "-", nota: s.nota, avisos };
+  saveLines(); renderAll(); pintarSolInfo(); showTab("lista");
+  toast("Solicitud cargada: " + LINES.length + " líneas, " + cli[3].slice(0, 30));
+  return "";
+}
+// Autorizacion de un solo SKU (tarjeta del tab Autorizacion)
+function procesarAutUnica(txt) {
+  if (/#MASACA-SOL/.test(txt)) return "Este código es una solicitud de vendedor. Úsalo en la pestaña Lista, con Cargar lista o solicitud desde QR.";
+  const r = parsearMasaca(txt); if (r.err) return r.err;
+  if (r.tipo !== "AUT") return "Este código es una lista. Úsalo en la pestaña Lista.";
+  const k = r.k;
+  if (!k.SKU) return "Esta autorización es de varias líneas (proyecto). Úsala en la pestaña Proyecto, con Leer autorización (QR).";
+  if (k.PAG) return "El código mezcla un SKU único con partes.";
+  for (const f of ["UN", "PU", "TOT", "CON"]) if (!k[f]) return "A la autorización le falta el dato " + f + ". No es un código de autorización completo.";
+  if (!NUM_OK.test(k.UN) || !NUM_OK.test(k.PU) || !NUM_OK.test(k.TOT)) return "Unidades, precio o total no válidos en el código.";
+  const it = getItem(k.SKU); if (!it) return "El SKU " + k.SKU + " no está en los datos de esta tableta. Actualiza los precios en la pestaña Datos.";
+  const iva = k.IVA === "SI", cant = +k.UN, precio = +k.PU;
+  if (!(cant > 0) || !(precio > 0)) return "Unidades o precio deben ser mayores a cero.";
+  const esperado = rd(cant * precio) * (iva ? 1.13 : 1);
+  if (Math.abs(esperado - +k.TOT) > 0.02 * (iva ? 1.13 : 1) + 0.011) return "El total del código (" + money(+k.TOT) + ") no cuadra con unidades por precio (" + money(esperado) + "). El texto está alterado o incompleto.";
+  let cli = null; if (k.CLI) { cli = DATA.clientes.find(c => c[2] === k.CLI); if (!cli) return "El cliente " + k.CLI + " no está en los datos de esta tableta."; }
+  if (AUT.sku && AUT.consec && AUT.precio > 0 && !confirm("La autorización actual (" + AUT.sku + ") se reemplaza por la del código (" + it[0] + "). ¿Continuar?")) { toast("No se cargó nada"); return ""; }
+  if (cli) { CFG.cliente = cli[2]; saveCfg(); }
+  const fOk = s => /^\d{4}-\d{2}-\d{2}$/.test(s || "") ? s : "";
+  AUT.sku = it[0]; AUT.cant = cant; AUT.precio = rd(precio); AUT.iva = iva; AUT.consec = k.CON;
+  AUT.fecha = fOk(k.FEC) || AUT.fecha; AUT.validez = fOk(k.VAL);
+  AUT.cargada = { consec: k.CON, h: [AUT.sku, AUT.cant, AUT.precio, AUT.iva].join("|") };
+  saveAut(); renderAut(); renderAll(); showTab("aut");
+  toast("Autorización leída: " + it[0] + (cli ? ", " + cli[3].slice(0, 30) : "") + ". El gerente que autoriza no viaja en el código: elígelo si vas a emitirla de nuevo.");
+  return "";
+}
+function revisarConsecCargada() {   // si se cambia el contenido de una autorizacion leida, no puede conservar su consecutivo
+  if (!AUT.cargada || AUT.consec !== AUT.cargada.consec) return;
+  if ([AUT.sku, AUT.cant, AUT.precio, AUT.iva].join("|") === AUT.cargada.h) return;
+  nuevoConsec(); AUT.cargada = null; saveAut(); const e = $("#aConsec"); if (e) e.value = AUT.consec;
+  toast("Cambió el contenido de la autorización: se asignó un consecutivo nuevo");
+}
+$("#aLeerQR").onclick = () => leerCodigo("Leer autorización de un artículo (QR)", AYUDA_QR, procesarAutUnica);
 
 /* ---- Autorizacion de la lista (solo gerencia) ---- */
 let LAUT = Object.assign({ autoriza: "", validez: "", consec: "", doc: "", shared: null }, lsGet("laut", {}));
@@ -1616,6 +1750,7 @@ function cargarAutProy(o) {   // o: {k, lineas:[{it, cant, precio}], cli}
   return "";
 }
 function procesarAutProy(txt) {
+  if (/#MASACA-SOL/.test(txt)) return "Este código es una solicitud de vendedor. Úsalo en la pestaña Lista, con Cargar lista o solicitud (QR).";
   const r = parsearMasaca(txt); if (r.err) return r.err;
   if (r.tipo !== "AUT") return "Este código es de una lista. Úsalo en la pestaña Lista, con Cargar lista desde QR.";
   const k = r.k;
